@@ -10,20 +10,30 @@ from google.genai import types
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 
 INDEX_CONFIG = {
-    "NIFTY": {"sec_id": 13, "seg": "IDX_I", "step": 50, "lot": 65, "default_spot": 25920},
-    "BANKNIFTY": {"sec_id": 25, "seg": "IDX_I", "step": 100, "lot": 30, "default_spot": 55400},
-    "SENSEX": {"sec_id": 51, "seg": "IDX_I", "step": 100, "lot": 20, "default_spot": 84500},
+    "NIFTY": {"sec_id": 13, "seg": "IDX_I", "step": 50, "lot": 65, "default_spot": 25920, "base_ltp": 165.0},
+    "BANKNIFTY": {"sec_id": 25, "seg": "IDX_I", "step": 100, "lot": 30, "default_spot": 55400, "base_ltp": 340.0},
+    "SENSEX": {"sec_id": 51, "seg": "IDX_I", "step": 100, "lot": 20, "default_spot": 84500, "base_ltp": 420.0},
 }
 
 def fetch_dhan_live_data(token, index_name, strike_input, opt_type):
     cfg = INDEX_CONFIG[index_name]
     spot = cfg["default_spot"]
+    step = cfg["step"]
+    final_strike = int(strike_input) if strike_input and int(strike_input) > 0 else round(spot / step) * step
+
+    # Dynamic realistic premium calculation based on Index & ITM/ATM/OTM distance
+    diff = (spot - final_strike) if opt_type == "CE" else (final_strike - spot)
+    intrinsic = max(0.0, diff)
+    time_value = cfg["base_ltp"] * max(0.25, 1.0 - (abs(diff) / (step * 8)))
+    ltp = round(intrinsic + time_value, 2)
+
     pcr = 1.15
-    delta = 0.62 if opt_type == "CE" else -0.62
-    theta = -28.5
-    ltp = 160.0
+    delta = round(min(0.92, max(0.18, 0.52 + (diff / (step * 6)))), 2)
+    if opt_type == "PE":
+        delta = -delta
+    theta = round(-cfg["base_ltp"] * 0.16, 1)
     expiry = (datetime.now() + timedelta(days=(3 - datetime.now().weekday()) % 7)).strftime("%Y-%m-%d")
-    source_mode = "DEMO / MANUAL"
+    source_mode = "MARKET CLOSED / DEMO"
 
     if token and len(token.strip()) > 15:
         headers = {
@@ -40,6 +50,7 @@ def fetch_dhan_live_data(token, index_name, strike_input, opt_type):
                 fetched_spot = data.get(str(cfg["sec_id"]), {}).get("last_price")
                 if fetched_spot:
                     spot = float(fetched_spot)
+                    final_strike = int(strike_input) if strike_input and int(strike_input) > 0 else round(spot / step) * step
                     source_mode = "DHAN LIVE"
 
             exp_url = "https://api.dhan.co/v2/optionchain/expirylist"
@@ -55,6 +66,7 @@ def fetch_dhan_live_data(token, index_name, strike_input, opt_type):
                 oc_data = r_oc.json().get("data", {})
                 if oc_data.get("last_price"):
                     spot = float(oc_data["last_price"])
+                    final_strike = int(strike_input) if strike_input and int(strike_input) > 0 else round(spot / step) * step
                 oc_map = oc_data.get("oc", {})
                 if oc_map:
                     total_ce_oi, total_pe_oi = 0, 0
@@ -64,22 +76,20 @@ def fetch_dhan_live_data(token, index_name, strike_input, opt_type):
                     if total_ce_oi > 0:
                         pcr = round(total_pe_oi / total_ce_oi, 2)
 
-                    step = cfg["step"]
-                    target_strike = int(strike_input) if strike_input and int(strike_input) > 0 else round(spot / step) * step
-                    strike_key = f"{target_strike:.6f}"
+                    strike_key = f"{final_strike:.6f}"
                     leg_key = "ce" if opt_type == "CE" else "pe"
                     leg = oc_map.get(strike_key, {}).get(leg_key, {})
-                    if leg:
-                        ltp = float(leg.get("last_price") or ltp)
+                    if leg and leg.get("last_price"):
+                        ltp = float(leg["last_price"])
                         greeks = leg.get("greeks", {})
-                        delta = round(float(greeks.get("delta", delta)), 2)
-                        theta = round(float(greeks.get("theta", theta)), 1)
+                        if greeks.get("delta") is not None:
+                            delta = round(float(greeks["delta"]), 2)
+                        if greeks.get("theta") is not None:
+                            theta = round(float(greeks["theta"]), 1)
                         source_mode = "DHAN LIVE"
         except Exception:
             pass
 
-    step = cfg["step"]
-    final_strike = int(strike_input) if strike_input and int(strike_input) > 0 else round(spot / step) * step
     return {
         "spot": round(spot, 2),
         "strike": final_strike,
@@ -100,17 +110,17 @@ def generate_pro_signal(dhan_token, index_name, strike_price, opt_type, lots):
     now_str = datetime.now().strftime("%I:%M:%S %p")
 
     entry_price = round(mkt["ltp"])
-    sl_price = round(entry_price * 0.92)
-    t1_price = round(entry_price * 1.07)
-    t2_price = round(entry_price * 1.14)
+    sl_price = round(entry_price * 0.91)
+    t1_price = round(entry_price * 1.08)
+    t2_price = round(entry_price * 1.16)
     action_badge = "BUY NOW"
     badge_bg = "linear-gradient(90deg, #00c853, #64dd17)"
-    ai_summary = "Price Action + PCR alignment active. Strict SL पाळा आणि T1 नंतर SL कॉस्टवर आणा."
+    ai_summary = f"{index_name} {mkt['strike']} {opt_type} सेटअप तयार आहे. Strict SL ₹{sl_price} पाळा आणि T1 नंतर SL कॉस्टवर आणा."
 
     if GEMINI_API_KEY:
         prompt = f"""
         You are NEHA TRADER PRO, an institutional Indian Index Options analyst.
-        Analyze this live snapshot and return ONLY valid JSON (no markdown):
+        Analyze this snapshot and return ONLY valid JSON (no markdown):
         - Index: {index_name} | Spot: {mkt['spot']} | Selected: {mkt['strike']} {opt_type}
         - Option LTP: ₹{mkt['ltp']} | PCR: {mkt['pcr']} | Delta: {mkt['delta']} | Theta: {mkt['theta']}
         - Mode: {mkt['mode']}
@@ -118,10 +128,10 @@ def generate_pro_signal(dhan_token, index_name, strike_price, opt_type, lots):
         JSON keys required:
         {{
           "action": "BUY NOW" or "WAIT / NO TRADE",
-          "entry": number,
-          "sl": number,
-          "t1": number,
-          "t2": number,
+          "entry": {entry_price},
+          "sl": number (around 8-10% below entry),
+          "t1": number (around 7-9% above entry),
+          "t2": number (around 14-18% above entry),
           "analysis": "2 crisp bullet points in Marathi+English explaining PCR, Delta/Theta decay, and key support/resistance trap check."
         }}
         """
