@@ -1,0 +1,4 @@
+google-genai
+gradio
+requests
+pandas
