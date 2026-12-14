@@ -8,6 +8,7 @@ from google import genai
 from google.genai import types
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+DEFAULT_CLIENT_ID = "1106974573"
 
 INDEX_CONFIG = {
     "NIFTY": {"sec_id": 13, "seg": "IDX_I", "nse_sym": "NIFTY", "step": 50, "lot": 65, "default_spot": 25867, "base_ltp": 155.0},
@@ -52,14 +53,15 @@ def fetch_dhan_auto_market(token, client_id, index_name, strike_input):
     source_mode = "DEMO FALLBACK"
     debug_msg = ""
 
+    cid = (client_id or DEFAULT_CLIENT_ID).strip()
+
     if token and len(token.strip()) > 15:
         headers = {
             "access-token": token.strip(),
+            "client-id": cid,
             "Content-Type": "application/json",
             "Accept": "application/json"
         }
-        if client_id and client_id.strip():
-            headers["client-id"] = client_id.strip()
 
         try:
             ltp_url = "https://api.dhan.co/v2/marketfeed/ltp"
@@ -118,7 +120,6 @@ def fetch_dhan_auto_market(token, client_id, index_name, strike_input):
     else:
         debug_msg = "Dhan Token रिकामा किंवा चुकीचा आहे"
 
-    # If Dhan failed, fetch real-time spot from NSE India free feed
     if source_mode != "DHAN LIVE":
         nse_spot = fetch_nse_fallback_spot(cfg["nse_sym"])
         if nse_spot:
@@ -360,8 +361,8 @@ with gr.Blocks(css=custom_css, title="NEHA TRADER PRO") as app:
                 placeholder="Paste Dhan Token"
             )
             dhan_client_id = gr.Textbox(
-                label="🆔 Dhan Client ID",
-                placeholder="उदा. 1102345678"
+                value="1106974573",
+                label="🆔 Dhan Client ID"
             )
 
         with gr.Row():
@@ -393,4 +394,4 @@ with gr.Blocks(css=custom_css, title="NEHA TRADER PRO") as app:
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 7860))
     app.launch(server_name="0.0.0.0", server_port=port)
-                        
+            
