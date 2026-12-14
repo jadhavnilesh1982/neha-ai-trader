@@ -38,16 +38,27 @@ def fetch_nse_fallback_spot(nse_sym):
     return None
 
 
-def fetch_dhan_auto_market(token, client_id, index_name, strike_input):
+def get_strike_for_mode(spot, step, strike_input, strike_mode, opt_type):
+    if strike_input and int(strike_input) > 0:
+        return int(strike_input)
+    atm = round(spot / step) * step
+    if strike_mode == "1-Step ITM":
+        return atm - step if opt_type == "CE" else atm + step
+    return atm
+
+
+def fetch_dhan_auto_market(token, client_id, index_name, strike_input, strike_mode):
     cfg = INDEX_CONFIG[index_name]
     spot = cfg["default_spot"]
     step = cfg["step"]
-    final_strike = int(strike_input) if strike_input and int(strike_input) > 0 else round(spot / step) * step
+    atm_strike = round(spot / step) * step
 
     pcr = 1.05
+    ce_strike = get_strike_for_mode(spot, step, strike_input, strike_mode, "CE")
+    pe_strike = get_strike_for_mode(spot, step, strike_input, strike_mode, "PE")
     ce_ltp = cfg["base_ltp"]
     pe_ltp = round(cfg["base_ltp"] * 0.96, 2)
-    ce_delta, pe_delta = 0.52, -0.48
+    ce_delta, pe_delta = 0.54, -0.52
     ce_theta, pe_theta = round(-cfg["base_ltp"] * 0.16, 1), round(-cfg["base_ltp"] * 0.15, 1)
     expiry = (datetime.now() + timedelta(days=(3 - datetime.now().weekday()) % 7)).strftime("%Y-%m-%d")
     source_mode = "DEMO FALLBACK"
@@ -72,7 +83,6 @@ def fetch_dhan_auto_market(token, client_id, index_name, strike_input):
                 fetched_spot = data.get(str(cfg["sec_id"]), {}).get("last_price")
                 if fetched_spot:
                     spot = float(fetched_spot)
-                    final_strike = int(strike_input) if strike_input and int(strike_input) > 0 else round(spot / step) * step
                     source_mode = "DHAN LIVE"
                 else:
                     debug_msg = f"Dhan LTP Empty: {res_json.get('remarks', 'Check Data API')}"
@@ -92,7 +102,9 @@ def fetch_dhan_auto_market(token, client_id, index_name, strike_input):
                 oc_data = r_oc.json().get("data", {})
                 if oc_data.get("last_price"):
                     spot = float(oc_data["last_price"])
-                    final_strike = int(strike_input) if strike_input and int(strike_input) > 0 else round(spot / step) * step
+                ce_strike = get_strike_for_mode(spot, step, strike_input, strike_mode, "CE")
+                pe_strike = get_strike_for_mode(spot, step, strike_input, strike_mode, "PE")
+
                 oc_map = oc_data.get("oc", {})
                 if oc_map:
                     total_ce_oi, total_pe_oi = 0, 0
@@ -102,9 +114,10 @@ def fetch_dhan_auto_market(token, client_id, index_name, strike_input):
                     if total_ce_oi > 0:
                         pcr = round(total_pe_oi / total_ce_oi, 2)
 
-                    strike_key = f"{final_strike:.6f}"
-                    ce_leg = oc_map.get(strike_key, {}).get("ce", {})
-                    pe_leg = oc_map.get(strike_key, {}).get("pe", {})
+                    ce_key = f"{ce_strike:.6f}"
+                    pe_key = f"{pe_strike:.6f}"
+                    ce_leg = oc_map.get(ce_key, {}).get("ce", {})
+                    pe_leg = oc_map.get(pe_key, {}).get("pe", {})
                     if ce_leg.get("last_price"):
                         ce_ltp = float(ce_leg["last_price"])
                         ce_delta = round(float(ce_leg.get("greeks", {}).get("delta", ce_delta)), 2)
@@ -124,15 +137,18 @@ def fetch_dhan_auto_market(token, client_id, index_name, strike_input):
         nse_spot = fetch_nse_fallback_spot(cfg["nse_sym"])
         if nse_spot:
             spot = nse_spot
-            final_strike = int(strike_input) if strike_input and int(strike_input) > 0 else round(spot / step) * step
             source_mode = "NSE LIVE SPOT"
-        diff = spot - final_strike
-        ce_ltp = round(max(0.0, diff) + cfg["base_ltp"] * max(0.3, 1.0 - abs(diff) / (step * 8)), 2)
-        pe_ltp = round(max(0.0, -diff) + cfg["base_ltp"] * max(0.3, 1.0 - abs(diff) / (step * 8)), 2)
+        ce_strike = get_strike_for_mode(spot, step, strike_input, strike_mode, "CE")
+        pe_strike = get_strike_for_mode(spot, step, strike_input, strike_mode, "PE")
+        ce_diff = spot - ce_strike
+        pe_diff = pe_strike - spot
+        ce_ltp = round(max(0.0, ce_diff) + cfg["base_ltp"] * max(0.3, 1.0 - abs(ce_diff) / (step * 8)), 2)
+        pe_ltp = round(max(0.0, pe_diff) + cfg["base_ltp"] * max(0.3, 1.0 - abs(pe_diff) / (step * 8)), 2)
 
     return {
         "spot": round(spot, 2),
-        "strike": final_strike,
+        "ce_strike": ce_strike,
+        "pe_strike": pe_strike,
         "pcr": pcr,
         "ce_ltp": ce_ltp,
         "pe_ltp": pe_ltp,
@@ -147,7 +163,7 @@ def fetch_dhan_auto_market(token, client_id, index_name, strike_input):
     }
 
 
-def generate_auto_trade(dhan_token, dhan_client_id, index_name, strike_price, lots, auto_refresh, sound_alert):
+def generate_auto_trade(dhan_token, dhan_client_id, index_name, strike_mode, strike_price, lots, delta_guard, auto_refresh, sound_alert):
     if not dhan_token or len(dhan_token.strip()) < 15:
         return """
         <div style="background:#111827; border:1px solid #334155; border-radius:14px; padding:18px; text-align:center; color:#cbd5e1; max-width:440px; margin:0 auto;">
@@ -156,24 +172,27 @@ def generate_auto_trade(dhan_token, dhan_client_id, index_name, strike_price, lo
         """
 
     lots = max(1, int(lots or 1))
-    mkt = fetch_dhan_auto_market(dhan_token, dhan_client_id, index_name, strike_price)
+    mkt = fetch_dhan_auto_market(dhan_token, dhan_client_id, index_name, strike_price, strike_mode)
     total_qty = lots * mkt["qty_per_lot"]
     now_str = datetime.now().strftime("%I:%M:%S %p")
 
     if mkt["pcr"] >= 1.05:
         chosen_type = "CE"
+        chosen_strike = mkt["ce_strike"]
         ltp, delta, theta = mkt["ce_ltp"], mkt["ce_delta"], mkt["ce_theta"]
         action_badge = "BUY CE NOW"
         badge_bg = "linear-gradient(90deg, #00c853, #64dd17)"
-        ai_summary = f"PCR ({mkt['pcr']}) Bullish आहे. {index_name} {mkt['strike']} CE सेटअप सक्रिय."
+        ai_summary = f"PCR ({mkt['pcr']}) Bullish आहे. {index_name} {chosen_strike} CE ({strike_mode}) सेटअप सक्रिय."
     elif mkt["pcr"] <= 0.85:
         chosen_type = "PE"
+        chosen_strike = mkt["pe_strike"]
         ltp, delta, theta = mkt["pe_ltp"], mkt["pe_delta"], mkt["pe_theta"]
         action_badge = "BUY PE NOW"
         badge_bg = "linear-gradient(90deg, #ff1744, #ff5252)"
-        ai_summary = f"PCR ({mkt['pcr']}) Bearish आहे. {index_name} {mkt['strike']} PE सेटअप सक्रिय."
+        ai_summary = f"PCR ({mkt['pcr']}) Bearish आहे. {index_name} {chosen_strike} PE ({strike_mode}) सेटअप सक्रिय."
     else:
-        chosen_type = "PE" if mkt["spot"] < mkt["strike"] else "CE"
+        chosen_type = "PE" if mkt["spot"] < mkt["pe_strike"] else "CE"
+        chosen_strike = mkt["pe_strike"] if chosen_type == "PE" else mkt["ce_strike"]
         ltp = mkt["pe_ltp"] if chosen_type == "PE" else mkt["ce_ltp"]
         delta = mkt["pe_delta"] if chosen_type == "PE" else mkt["ce_delta"]
         theta = mkt["pe_theta"] if chosen_type == "PE" else mkt["ce_theta"]
@@ -188,12 +207,12 @@ def generate_auto_trade(dhan_token, dhan_client_id, index_name, strike_price, lo
 
     if GEMINI_API_KEY:
         prompt = f"""
-        You are NEHA TRADER PRO, an institutional Indian Index Options analyst.
+        You are NEHA TRADER PRO v3.0, an institutional Indian Index Options analyst.
         Automatically decide BUY CE, BUY PE, or WAIT / NO TRADE from this market snapshot.
         Return ONLY valid JSON:
-        - Index: {index_name} | Spot: {mkt['spot']} | Strike: {mkt['strike']} | PCR: {mkt['pcr']}
-        - CE LTP: ₹{mkt['ce_ltp']} (Delta: {mkt['ce_delta']}, Theta: {mkt['ce_theta']})
-        - PE LTP: ₹{mkt['pe_ltp']} (Delta: {mkt['pe_delta']}, Theta: {mkt['pe_theta']})
+        - Index: {index_name} | Spot: {mkt['spot']} | PCR: {mkt['pcr']} | Strike Mode: {strike_mode}
+        - CE {mkt['ce_strike']} LTP: ₹{mkt['ce_ltp']} (Delta: {mkt['ce_delta']}, Theta: {mkt['ce_theta']})
+        - PE {mkt['pe_strike']} LTP: ₹{mkt['pe_ltp']} (Delta: {mkt['pe_delta']}, Theta: {mkt['pe_theta']})
 
         JSON format:
         {{
@@ -216,6 +235,7 @@ def generate_auto_trade(dhan_token, dhan_client_id, index_name, strike_price, lo
             raw = resp.text.strip().replace("```json", "").replace("```", "").strip()
             parsed = json.loads(raw)
             chosen_type = parsed.get("option_type", chosen_type).upper()
+            chosen_strike = mkt["ce_strike"] if chosen_type == "CE" else mkt["pe_strike"]
             action_badge = parsed.get("action", action_badge)
             entry_price = round(float(parsed.get("entry", entry_price)))
             sl_price = round(float(parsed.get("sl", sl_price)))
@@ -224,14 +244,37 @@ def generate_auto_trade(dhan_token, dhan_client_id, index_name, strike_price, lo
             ai_summary = parsed.get("analysis", ai_summary)
             delta = mkt["ce_delta"] if chosen_type == "CE" else mkt["pe_delta"]
             theta = mkt["ce_theta"] if chosen_type == "CE" else mkt["pe_theta"]
-            if "WAIT" in action_badge.upper() or "NO" in action_badge.upper():
-                badge_bg = "linear-gradient(90deg, #ff6d00, #ffab00)"
-            elif chosen_type == "PE":
-                badge_bg = "linear-gradient(90deg, #ff1744, #ff5252)"
-            else:
-                badge_bg = "linear-gradient(90deg, #00c853, #64dd17)"
         except Exception:
             pass
+
+    # Feature 2: Delta Safety Guard (< 0.45 blocks weak OTM/decay traps)
+    if delta_guard and abs(float(delta)) < 0.45 and "BUY" in action_badge.upper():
+        action_badge = "WAIT (LOW DELTA < 0.45)"
+        ai_summary = f"⚠️ Delta Guard Alert: सध्याचा Delta ({delta}) 0.45 पेक्षा कमी आहे, त्यामुळे प्रीमियम हळू वाढेल. सुरक्षित एन्ट्रीसाठी 1-Step ITM निवडा किंवा थांबा."
+
+    if "WAIT" in action_badge.upper() or "NO" in action_badge.upper():
+        badge_bg = "linear-gradient(90deg, #ff6d00, #ffab00)"
+    elif chosen_type == "PE":
+        badge_bg = "linear-gradient(90deg, #ff1744, #ff5252)"
+    else:
+        badge_bg = "linear-gradient(90deg, #00c853, #64dd17)"
+
+    # Feature 3: Exact Rupee Risk & Reward Calculation
+    max_risk_rs = abs(entry_price - sl_price) * total_qty
+    t1_profit_rs = abs(t1_price - entry_price) * total_qty
+    t2_profit_rs = abs(t2_price - entry_price) * total_qty
+    capital_req = entry_price * total_qty
+
+    # Feature 4: 1-Click Copy Trade Signal Text
+    copy_text = (
+        f"👑 NEHA TRADER PRO SIGNAL\\n"
+        f"📌 {index_name} {chosen_strike} {chosen_type} ({strike_mode})\\n"
+        f"⚡ Action: {action_badge}\\n"
+        f"🔵 Entry: ₹{entry_price}\\n"
+        f"🔴 SL: ₹{sl_price} (Risk: -₹{max_risk_rs})\\n"
+        f"🟢 T1: ₹{t1_price} (+₹{t1_profit_rs}) | T2: ₹{t2_price} (+₹{t2_profit_rs})\\n"
+        f"📊 Spot: {mkt['spot']} | PCR: {mkt['pcr']} | Delta: {delta}"
+    )
 
     is_buy_signal = ("BUY" in action_badge.upper()) and ("WAIT" not in action_badge.upper())
     bell_script = ""
@@ -305,14 +348,15 @@ def generate_auto_trade(dhan_token, dhan_client_id, index_name, strike_price, lo
 
       <!-- AUTO SELECTED STRIKE CARD -->
       <div style="background: #111827; border: 1px solid #1f2937; border-radius: 16px; padding: 18px; margin-bottom: 14px;">
-        <div style="font-size: 11px; letter-spacing: 1.2px; color: #9ca3af; font-weight: 700;">
-          AI AUTO-SELECTED TRADE
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <span style="font-size: 11px; letter-spacing: 1.2px; color: #9ca3af; font-weight: 700;">AI AUTO-SELECTED ({strike_mode})</span>
+          <span style="font-size: 11px; color: #fbbf24; font-weight: 700;">Cap: ₹{capital_req:,}</span>
         </div>
         <div style="font-size: 26px; font-weight: 900; color: #ffffff; margin: 6px 0;">
-          {index_name} {mkt['strike']} <span style="color: {opt_color};">{chosen_type}</span>
+          {index_name} {chosen_strike} <span style="color: {opt_color};">{chosen_type}</span>
         </div>
         <div style="font-size: 13px; color: #9ca3af; margin-bottom: 14px;">
-          • Qty: <b style="color: #e5e7eb;">{total_qty}</b> ({lots} Lot)
+          • Qty: <b style="color: #e5e7eb;">{total_qty}</b> ({lots} Lot) &nbsp;|&nbsp; Max Risk: <b style="color:#f87171;">-₹{max_risk_rs:,}</b>
         </div>
         <div style="background: {badge_bg}; color: {btn_text_color}; font-weight: 900; text-align: center; padding: 11px; border-radius: 10px; font-size: 16px;">
           {action_badge}
@@ -320,33 +364,39 @@ def generate_auto_trade(dhan_token, dhan_client_id, index_name, strike_price, lo
       </div>
 
       <!-- ENTRY CARD -->
-      <div style="background: linear-gradient(180deg, #0c2d57 0%, #091d36 100%); border-top: 3px solid #38bdf8; border-radius: 14px; padding: 16px; text-align: center; margin-bottom: 12px;">
+      <div style="background: linear-gradient(180deg, #0c2d57 0%, #091d36 100%); border-top: 3px solid #38bdf8; border-radius: 14px; padding: 14px; text-align: center; margin-bottom: 10px;">
         <div style="font-size: 11px; font-weight: 800; letter-spacing: 1.5px; color: #7dd3fc;">ENTRY</div>
-        <div style="font-size: 32px; font-weight: 900; color: #ffffff; margin-top: 4px;">₹ {entry_price}</div>
+        <div style="font-size: 30px; font-weight: 900; color: #ffffff; margin-top: 2px;">₹ {entry_price}</div>
       </div>
 
       <!-- STOP LOSS CARD -->
-      <div style="background: linear-gradient(180deg, #451015 0%, #290a0d 100%); border-top: 3px solid #ef4444; border-radius: 14px; padding: 16px; text-align: center; margin-bottom: 12px;">
-        <div style="font-size: 11px; font-weight: 800; letter-spacing: 1.5px; color: #fca5a5;">STOP LOSS</div>
-        <div style="font-size: 32px; font-weight: 900; color: #ffffff; margin-top: 4px;">₹ {sl_price}</div>
+      <div style="background: linear-gradient(180deg, #451015 0%, #290a0d 100%); border-top: 3px solid #ef4444; border-radius: 14px; padding: 14px; text-align: center; margin-bottom: 10px;">
+        <div style="font-size: 11px; font-weight: 800; letter-spacing: 1.5px; color: #fca5a5;">STOP LOSS &nbsp;(Risk: -₹{max_risk_rs:,})</div>
+        <div style="font-size: 30px; font-weight: 900; color: #ffffff; margin-top: 2px;">₹ {sl_price}</div>
       </div>
 
       <!-- TARGET 1 CARD -->
-      <div style="background: linear-gradient(180deg, #063b22 0%, #042415 100%); border-top: 3px solid #10b981; border-radius: 14px; padding: 16px; text-align: center; margin-bottom: 12px;">
-        <div style="font-size: 11px; font-weight: 800; letter-spacing: 1.5px; color: #6ee7b7;">TARGET 1</div>
-        <div style="font-size: 32px; font-weight: 900; color: #ffffff; margin-top: 4px;">₹ {t1_price}</div>
+      <div style="background: linear-gradient(180deg, #063b22 0%, #042415 100%); border-top: 3px solid #10b981; border-radius: 14px; padding: 14px; text-align: center; margin-bottom: 10px;">
+        <div style="font-size: 11px; font-weight: 800; letter-spacing: 1.5px; color: #6ee7b7;">TARGET 1 &nbsp;(Profit: +₹{t1_profit_rs:,})</div>
+        <div style="font-size: 30px; font-weight: 900; color: #ffffff; margin-top: 2px;">₹ {t1_price}</div>
       </div>
 
       <!-- TARGET 2 CARD -->
-      <div style="background: linear-gradient(180deg, #063b22 0%, #042415 100%); border-top: 3px solid #10b981; border-radius: 14px; padding: 16px; text-align: center; margin-bottom: 14px;">
-        <div style="font-size: 11px; font-weight: 800; letter-spacing: 1.5px; color: #6ee7b7;">TARGET 2</div>
-        <div style="font-size: 32px; font-weight: 900; color: #ffffff; margin-top: 4px;">₹ {t2_price}</div>
+      <div style="background: linear-gradient(180deg, #063b22 0%, #042415 100%); border-top: 3px solid #10b981; border-radius: 14px; padding: 14px; text-align: center; margin-bottom: 12px;">
+        <div style="font-size: 11px; font-weight: 800; letter-spacing: 1.5px; color: #6ee7b7;">TARGET 2 &nbsp;(Profit: +₹{t2_profit_rs:,})</div>
+        <div style="font-size: 30px; font-weight: 900; color: #ffffff; margin-top: 2px;">₹ {t2_price}</div>
       </div>
+
+      <!-- 1-CLICK COPY SIGNAL BUTTON -->
+      <button onclick="navigator.clipboard.writeText('{copy_text}'); this.innerText='✅ SIGNAL COPIED TO CLIPBOARD!'; setTimeout(()=>this.innerText='📋 COPY TRADE SIGNAL', 2500);"
+              style="width:100%; background:#1e293b; border:1px solid #475569; color:#f8fafc; font-weight:800; font-size:13px; padding:12px; border-radius:12px; cursor:pointer; margin-bottom:12px;">
+        📋 COPY TRADE SIGNAL
+      </button>
 
       <!-- ANALYSIS -->
       <div style="background: #111827; border: 1px solid #1f2937; border-radius: 14px; padding: 14px 16px;">
         <div style="font-size: 12px; font-weight: 800; color: #c084fc; margin-bottom: 6px;">
-          🧠 NEHA TRADER PRO ANALYSIS
+          🧠 NEHA TRADER PRO v3.0 ANALYSIS
         </div>
         <div style="font-size: 13px; color: #e2e8f0; line-height: 1.5;">
           {ai_summary}
@@ -395,12 +445,12 @@ body, .gradio-container {
 }
 """
 
-with gr.Blocks(css=custom_css, title="NEHA TRADER PRO") as app:
+with gr.Blocks(css=custom_css, title="NEHA TRADER PRO v3.0") as app:
     gr.HTML(
         """
         <div class="pro-header">
-            <h1>👑 NEHA TRADER PRO</h1>
-            <p>Auto CE/PE AI Engine • 60s Live Auto-Refresh • Sound Bell Alerts</p>
+            <h1>👑 NEHA TRADER PRO v3.0</h1>
+            <p>Auto CE/PE • ATM/ITM Selector • Delta Guard • ₹ Risk-Reward</p>
         </div>
         """
     )
@@ -423,9 +473,16 @@ with gr.Blocks(css=custom_css, title="NEHA TRADER PRO") as app:
                 value="NIFTY",
                 label="📈 Index"
             )
+            strike_mode = gr.Dropdown(
+                ["ATM", "1-Step ITM"],
+                value="ATM",
+                label="⚡ Strike Mode"
+            )
+
+        with gr.Row():
             strike_price = gr.Number(
                 value=0,
-                label="🎯 Strike (0 = Auto ATM)"
+                label="🎯 Custom Strike (0 = Auto)"
             )
             lots = gr.Number(
                 value=1,
@@ -435,16 +492,19 @@ with gr.Blocks(css=custom_css, title="NEHA TRADER PRO") as app:
             )
 
         with gr.Row():
-            auto_refresh = gr.Checkbox(value=True, label="🔄 Auto-Scan (Every 60s)")
-            sound_alert = gr.Checkbox(value=True, label="🔔 Sound Bell Alert")
+            delta_guard = gr.Checkbox(value=True, label="🛡️ Delta Guard (>0.45)")
+            auto_refresh = gr.Checkbox(value=True, label="🔄 Auto-Scan (60s)")
+            sound_alert = gr.Checkbox(value=True, label="🔔 Sound Bell")
 
-    scan_btn = gr.Button("🚀 AUTO SCAN LIVE MARKET (CE / PE)", elem_classes="scan-btn")
+    scan_btn = gr.Button("🚀 AUTO SCAN LIVE MARKET (v3.0)", elem_classes="scan-btn")
     output_ui = gr.HTML()
 
     scan_btn.click(
         fn=generate_auto_trade,
-        inputs=[dhan_token, dhan_client_id, index_name, strike_price, lots, auto_refresh, sound_alert],
+        inputs=[dhan_token, dhan_client_id, index_name, strike_mode, strike_price, lots, delta_guard, auto_refresh, sound_alert],
         outputs=output_ui
     )
 
-i
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", 7860))
+    app.launch(server_name="0.0.0.0", server_port=port)
