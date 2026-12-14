@@ -260,6 +260,17 @@ def generate_auto_trade(dhan_token, dhan_client_id, index_name, strike_price, lo
         </script>
         """
 
+    refresh_script = ""
+    if auto_refresh:
+        refresh_script = """
+        <script>
+        setTimeout(function() {
+            const btn = document.querySelector('.scan-btn');
+            if (btn) { btn.click(); }
+        }, 60000);
+        </script>
+        """
+
     opt_color = "#00e676" if chosen_type == "CE" else "#ff5252"
     btn_text_color = "#ffffff" if "PE" in action_badge and "WAIT" not in action_badge else "#052e16"
     debug_html = f'<div style="font-size:11px; color:#fbbf24; margin-top:4px;">⚠️ {mkt["debug"]}</div>' if mkt["debug"] else ""
@@ -267,6 +278,7 @@ def generate_auto_trade(dhan_token, dhan_client_id, index_name, strike_price, lo
 
     html_dashboard = f"""
     {bell_script}
+    {refresh_script}
     <div style="font-family: 'Segoe UI', Roboto, sans-serif; max-width: 440px; margin: 0 auto; color: #f8fafc;">
       {bell_banner}
       
@@ -344,12 +356,6 @@ def generate_auto_trade(dhan_token, dhan_client_id, index_name, strike_price, lo
     </div>
     """
     return html_dashboard
-
-
-def timer_tick(dhan_token, dhan_client_id, index_name, strike_price, lots, auto_refresh, sound_alert):
-    if not auto_refresh or not dhan_token or len(dhan_token.strip()) < 15:
-        return gr.update()
-    return generate_auto_trade(dhan_token, dhan_client_id, index_name, strike_price, lots, auto_refresh, sound_alert)
 
 
 custom_css = """
@@ -438,4 +444,7 @@ with gr.Blocks(css=custom_css, title="NEHA TRADER PRO") as app:
     scan_btn.click(
         fn=generate_auto_trade,
         inputs=[dhan_token, dhan_client_id, index_name, strike_price, lots, auto_refresh, sound_alert],
-  
+        outputs=output_ui
+    )
+
+i
