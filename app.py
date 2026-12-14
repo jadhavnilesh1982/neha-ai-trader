@@ -147,7 +147,14 @@ def fetch_dhan_auto_market(token, client_id, index_name, strike_input):
     }
 
 
-def generate_auto_trade(dhan_token, dhan_client_id, index_name, strike_price, lots):
+def generate_auto_trade(dhan_token, dhan_client_id, index_name, strike_price, lots, auto_refresh, sound_alert):
+    if not dhan_token or len(dhan_token.strip()) < 15:
+        return """
+        <div style="background:#111827; border:1px solid #334155; border-radius:14px; padding:18px; text-align:center; color:#cbd5e1; max-width:440px; margin:0 auto;">
+          🔐 कृपया वरच्या बॉक्समध्ये तुमचा <b>Dhan Daily Access Token</b> पेस्ट करा आणि <b>AUTO SCAN</b> दाबा.
+        </div>
+        """
+
     lots = max(1, int(lots or 1))
     mkt = fetch_dhan_auto_market(dhan_token, dhan_client_id, index_name, strike_price)
     total_qty = lots * mkt["qty_per_lot"]
@@ -226,12 +233,42 @@ def generate_auto_trade(dhan_token, dhan_client_id, index_name, strike_price, lo
         except Exception:
             pass
 
+    is_buy_signal = ("BUY" in action_badge.upper()) and ("WAIT" not in action_badge.upper())
+    bell_script = ""
+    bell_banner = ""
+    if sound_alert and is_buy_signal:
+        bell_banner = '<div style="background:#14532d; color:#86efac; font-size:11px; font-weight:700; padding:6px; border-radius:8px; text-align:center; margin-bottom:10px;">🔔 LIVE TRADE ALERT BELL TRIGGERED!</div>'
+        bell_script = """
+        <script>
+        (function() {
+            try {
+                const ctx = new (window.AudioContext || window.webkitAudioContext)();
+                [880, 1174].forEach((freq, idx) => {
+                    const osc = ctx.createOscillator();
+                    const gain = ctx.createGain();
+                    osc.type = 'sine';
+                    osc.frequency.setValueAtTime(freq, ctx.currentTime + idx * 0.22);
+                    gain.gain.setValueAtTime(0.35, ctx.currentTime + idx * 0.22);
+                    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + idx * 0.22 + 0.45);
+                    osc.connect(gain);
+                    gain.connect(ctx.destination);
+                    osc.start(ctx.currentTime + idx * 0.22);
+                    osc.stop(ctx.currentTime + idx * 0.22 + 0.45);
+                });
+            } catch (e) {}
+        })();
+        </script>
+        """
+
     opt_color = "#00e676" if chosen_type == "CE" else "#ff5252"
     btn_text_color = "#ffffff" if "PE" in action_badge and "WAIT" not in action_badge else "#052e16"
     debug_html = f'<div style="font-size:11px; color:#fbbf24; margin-top:4px;">⚠️ {mkt["debug"]}</div>' if mkt["debug"] else ""
+    auto_badge = "🔄 AUTO-SCAN ON (60s)" if auto_refresh else "⏸️ MANUAL MODE"
 
     html_dashboard = f"""
+    {bell_script}
     <div style="font-family: 'Segoe UI', Roboto, sans-serif; max-width: 440px; margin: 0 auto; color: #f8fafc;">
+      {bell_banner}
       
       <!-- LIVE TICKER STRIP -->
       <div style="background: #0d131f; border: 1px solid #1e293b; border-radius: 14px; padding: 14px 16px; margin-bottom: 14px;">
@@ -247,6 +284,9 @@ def generate_auto_trade(dhan_token, dhan_client_id, index_name, strike_price, lo
         </div>
         <div style="font-size: 12px; color: #38bdf8; font-weight: 600;">
           ⏰ {now_str} • Exp: {mkt['expiry']} ({mkt['mode']})
+        </div>
+        <div style="font-size: 11px; color: #10b981; margin-top: 4px; font-weight: 700;">
+          {auto_badge}
         </div>
         {debug_html}
       </div>
@@ -306,6 +346,12 @@ def generate_auto_trade(dhan_token, dhan_client_id, index_name, strike_price, lo
     return html_dashboard
 
 
+def timer_tick(dhan_token, dhan_client_id, index_name, strike_price, lots, auto_refresh, sound_alert):
+    if not auto_refresh or not dhan_token or len(dhan_token.strip()) < 15:
+        return gr.update()
+    return generate_auto_trade(dhan_token, dhan_client_id, index_name, strike_price, lots, auto_refresh, sound_alert)
+
+
 custom_css = """
 body, .gradio-container {
     background-color: #070b14 !important;
@@ -348,7 +394,7 @@ with gr.Blocks(css=custom_css, title="NEHA TRADER PRO") as app:
         """
         <div class="pro-header">
             <h1>👑 NEHA TRADER PRO</h1>
-            <p>Auto CE/PE AI Engine • Live Option Chain & Greeks • Institutional Signals</p>
+            <p>Auto CE/PE AI Engine • 60s Live Auto-Refresh • Sound Bell Alerts</p>
         </div>
         """
     )
@@ -382,16 +428,14 @@ with gr.Blocks(css=custom_css, title="NEHA TRADER PRO") as app:
                 label="📦 Lots"
             )
 
+        with gr.Row():
+            auto_refresh = gr.Checkbox(value=True, label="🔄 Auto-Scan (Every 60s)")
+            sound_alert = gr.Checkbox(value=True, label="🔔 Sound Bell Alert")
+
     scan_btn = gr.Button("🚀 AUTO SCAN LIVE MARKET (CE / PE)", elem_classes="scan-btn")
     output_ui = gr.HTML()
 
     scan_btn.click(
         fn=generate_auto_trade,
-        inputs=[dhan_token, dhan_client_id, index_name, strike_price, lots],
-        outputs=output_ui
-    )
-
-if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 7860))
-    app.launch(server_name="0.0.0.0", server_port=port)
-            
+        inputs=[dhan_token, dhan_client_id, index_name, strike_price, lots, auto_refresh, sound_alert],
+  
