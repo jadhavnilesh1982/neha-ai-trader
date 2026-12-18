@@ -9,6 +9,7 @@ from google.genai import types
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 DEFAULT_CLIENT_ID = "1106974573"
+DEFAULT_DHAN_TOKEN = os.environ.get("DHAN_ACCESS_TOKEN", "").strip()
 
 INDEX_CONFIG = {
     "NIFTY": {"sec_id": 13, "seg": "IDX_I", "nse_sym": "NIFTY", "step": 50, "lot": 65, "default_spot": 25867, "base_ltp": 155.0},
@@ -64,10 +65,11 @@ def fetch_dhan_auto_market(token, client_id, index_name, strike_input, strike_mo
     debug_msg = ""
 
     cid = (client_id or DEFAULT_CLIENT_ID).strip()
+    active_token = (token or DEFAULT_DHAN_TOKEN).strip()
 
-    if token and len(token.strip()) > 15:
+    if active_token and len(active_token) > 15:
         headers = {
-            "access-token": token.strip(),
+            "access-token": active_token,
             "client-id": cid,
             "Content-Type": "application/json",
             "Accept": "application/json"
@@ -163,19 +165,19 @@ def fetch_dhan_auto_market(token, client_id, index_name, strike_input, strike_mo
 
 
 def generate_auto_trade(dhan_token, dhan_client_id, index_name, signal_mode, strike_mode, strike_price, lots, delta_guard, auto_refresh, sound_alert):
-    if not dhan_token or len(dhan_token.strip()) < 15:
+    active_token = (dhan_token or DEFAULT_DHAN_TOKEN).strip()
+    if not active_token or len(active_token) < 15:
         return """
         <div style="background:#0f172a; border:1px solid #334155; border-radius:16px; padding:20px; text-align:center; color:#cbd5e1; max-width:440px; margin:12px auto;">
-          🔐 कृपया वरच्या बॉक्समध्ये तुमचा <b>Dhan Daily Access Token</b> पेस्ट करा आणि <b>SCAN LIVE MARKET</b> दाबा.
+          🔐 कृपया वरच्या बॉक्समध्ये किंवा Render Environment मध्ये तुमचा <b>Dhan Daily Access Token</b> सेट करा आणि <b>SCAN LIVE MARKET</b> दाबा.
         </div>
         """
 
     lots = max(1, int(lots or 1))
-    mkt = fetch_dhan_auto_market(dhan_token, dhan_client_id, index_name, strike_price, strike_mode)
+    mkt = fetch_dhan_auto_market(active_token, dhan_client_id, index_name, strike_price, strike_mode)
     total_qty = lots * mkt["qty_per_lot"]
     now_str = datetime.now().strftime("%I:%M:%S %p")
 
-    # Handle AUTO vs MANUAL CE / MANUAL PE
     if signal_mode == "MANUAL CE":
         chosen_type = "CE"
         chosen_strike = mkt["ce_strike"]
@@ -217,7 +219,7 @@ def generate_auto_trade(dhan_token, dhan_client_id, index_name, signal_mode, str
 
     if GEMINI_API_KEY and signal_mode == "AUTO (AI)":
         prompt = f"""
-        You are NEHA TRADER PRO v4.0, an institutional Indian Index Options analyst.
+        You are NEHA TRADER PRO v4.1, an institutional Indian Index Options analyst.
         Automatically decide BUY CE, BUY PE, or WAIT / NO TRADE from this market snapshot.
         Return ONLY valid JSON:
         - Index: {index_name} | Spot: {mkt['spot']} | PCR: {mkt['pcr']} | Strike Mode: {strike_mode}
@@ -277,7 +279,7 @@ def generate_auto_trade(dhan_token, dhan_client_id, index_name, signal_mode, str
     capital_req = entry_price * total_qty
 
     copy_text = (
-        f"👑 NEHA TRADER PRO v4.0\\n"
+        f"👑 NEHA TRADER PRO v4.1\\n"
         f"📌 {index_name} {chosen_strike} {chosen_type} ({strike_mode} | {signal_mode})\\n"
         f"⚡ Action: {action_badge}\\n"
         f"🔵 Entry: ₹{entry_price}\\n"
@@ -403,7 +405,7 @@ def generate_auto_trade(dhan_token, dhan_client_id, index_name, signal_mode, str
       <!-- ANALYSIS -->
       <div style="background: #0f172a; border: 1px solid #1e293b; border-radius: 14px; padding: 14px 16px;">
         <div style="font-size: 12px; font-weight: 800; color: #c084fc; margin-bottom: 5px;">
-          🧠 NEHA TRADER PRO v4.0 ANALYSIS
+          🧠 NEHA TRADER PRO v4.1 ANALYSIS
         </div>
         <div style="font-size: 13px; color: #e2e8f0; line-height: 1.5;">
           {ai_summary}
@@ -474,12 +476,12 @@ body, .gradio-container {
 }
 """
 
-with gr.Blocks(css=custom_css, title="NEHA TRADER PRO v4.0") as app:
+with gr.Blocks(css=custom_css, title="NEHA TRADER PRO v4.1") as app:
     gr.HTML(
         """
         <div class="pro-header">
-            <h1>👑 NEHA TRADER PRO v4.0</h1>
-            <p>Smart Dark UI • AUTO & MANUAL CE/PE • ATM/ITM • Delta Guard</p>
+            <h1>👑 NEHA TRADER PRO v4.1</h1>
+            <p>Smart Dark UI • AUTO & MANUAL CE/PE • Auto Token (24h)</p>
         </div>
         """
     )
@@ -487,12 +489,13 @@ with gr.Blocks(css=custom_css, title="NEHA TRADER PRO v4.0") as app:
     with gr.Group():
         with gr.Row():
             dhan_token = gr.Textbox(
+                value=DEFAULT_DHAN_TOKEN,
                 label="🔐 Dhan Daily Token",
                 type="password",
-                placeholder="Paste Dhan Token"
+                placeholder="Auto-loaded from Render"
             )
             dhan_client_id = gr.Textbox(
-                value="1106974573",
+                value=DEFAULT_CLIENT_ID,
                 label="🆔 Client ID"
             )
 
@@ -532,7 +535,7 @@ with gr.Blocks(css=custom_css, title="NEHA TRADER PRO v4.0") as app:
             auto_refresh = gr.Checkbox(value=True, label="🔄 Auto (60s)")
             sound_alert = gr.Checkbox(value=True, label="🔔 Bell")
 
-    scan_btn = gr.Button("🚀 SCAN LIVE MARKET (v4.0)", elem_classes="scan-btn")
+    scan_btn = gr.Button("🚀 SCAN LIVE MARKET (v4.1)", elem_classes="scan-btn")
     output_ui = gr.HTML()
 
     scan_btn.click(
