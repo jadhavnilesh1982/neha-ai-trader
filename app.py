@@ -474,6 +474,39 @@ body, .gradio-container {
     box-shadow: 0 6px 20px rgba(249, 115, 22, 0.35) !important;
     margin-top: 6px !important;
 }
+/* Radio Buttons (AUTO / MANUAL CE / MANUAL PE) Clear Highlight */
+.gradio-container label.selected {
+    background: linear-gradient(90deg, #0284c7, #0ea5e9) !important;
+    border: 2px solid #38bdf8 !important;
+    color: #ffffff !important;
+    box-shadow: 0 0 12px rgba(56, 189, 248, 0.5) !important;
+}
+.gradio-container label:has(input[value="MANUAL CE"]:checked) {
+    background: linear-gradient(90deg, #059669, #10b981) !important;
+    border: 2px solid #34d399 !important;
+    color: #ffffff !important;
+    box-shadow: 0 0 12px rgba(16, 185, 129, 0.5) !important;
+}
+.gradio-container label:has(input[value="MANUAL PE"]:checked) {
+    background: linear-gradient(90deg, #e11d48, #f43f5e) !important;
+    border: 2px solid #fb7185 !important;
+    color: #ffffff !important;
+    box-shadow: 0 0 12px rgba(244, 63, 94, 0.5) !important;
+}
+.gradio-container input[type="radio"]:checked {
+    accent-color: #ffffff !important;
+    border: 2px solid #ffffff !important;
+    background-color: #ffffff !important;
+}
+/* Checkboxes (Delta Guard / Auto / Bell) Clear Highlight */
+.gradio-container input[type="checkbox"]:checked {
+    accent-color: #f97316 !important;
+    background-color: #f97316 !important;
+    border-color: #fb923c !important;
+}
+.gradio-container label span {
+    color: inherit !important;
+}
 """
 
 with gr.Blocks(css=custom_css, title="NEHA TRADER PRO v4.1") as app:
