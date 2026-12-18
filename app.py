@@ -51,7 +51,6 @@ def fetch_dhan_auto_market(token, client_id, index_name, strike_input, strike_mo
     cfg = INDEX_CONFIG[index_name]
     spot = cfg["default_spot"]
     step = cfg["step"]
-    atm_strike = round(spot / step) * step
 
     pcr = 1.05
     ce_strike = get_strike_for_mode(spot, step, strike_input, strike_mode, "CE")
@@ -163,11 +162,11 @@ def fetch_dhan_auto_market(token, client_id, index_name, strike_input, strike_mo
     }
 
 
-def generate_auto_trade(dhan_token, dhan_client_id, index_name, strike_mode, strike_price, lots, delta_guard, auto_refresh, sound_alert):
+def generate_auto_trade(dhan_token, dhan_client_id, index_name, signal_mode, strike_mode, strike_price, lots, delta_guard, auto_refresh, sound_alert):
     if not dhan_token or len(dhan_token.strip()) < 15:
         return """
-        <div style="background:#111827; border:1px solid #334155; border-radius:14px; padding:18px; text-align:center; color:#cbd5e1; max-width:440px; margin:0 auto;">
-          🔐 कृपया वरच्या बॉक्समध्ये तुमचा <b>Dhan Daily Access Token</b> पेस्ट करा आणि <b>AUTO SCAN</b> दाबा.
+        <div style="background:#0f172a; border:1px solid #334155; border-radius:16px; padding:20px; text-align:center; color:#cbd5e1; max-width:440px; margin:12px auto;">
+          🔐 कृपया वरच्या बॉक्समध्ये तुमचा <b>Dhan Daily Access Token</b> पेस्ट करा आणि <b>SCAN LIVE MARKET</b> दाबा.
         </div>
         """
 
@@ -176,38 +175,49 @@ def generate_auto_trade(dhan_token, dhan_client_id, index_name, strike_mode, str
     total_qty = lots * mkt["qty_per_lot"]
     now_str = datetime.now().strftime("%I:%M:%S %p")
 
-    if mkt["pcr"] >= 1.05:
+    # Handle AUTO vs MANUAL CE / MANUAL PE
+    if signal_mode == "MANUAL CE":
         chosen_type = "CE"
         chosen_strike = mkt["ce_strike"]
         ltp, delta, theta = mkt["ce_ltp"], mkt["ce_delta"], mkt["ce_theta"]
-        action_badge = "BUY CE NOW"
-        badge_bg = "linear-gradient(90deg, #00c853, #64dd17)"
-        ai_summary = f"PCR ({mkt['pcr']}) Bullish आहे. {index_name} {chosen_strike} CE ({strike_mode}) सेटअप सक्रिय."
-    elif mkt["pcr"] <= 0.85:
+        action_badge = "BUY CE (MANUAL)"
+        ai_summary = f"Manual CE मोड सक्रिय. {index_name} {chosen_strike} CE ({strike_mode}) | सध्याचा PCR: {mkt['pcr']}."
+    elif signal_mode == "MANUAL PE":
         chosen_type = "PE"
         chosen_strike = mkt["pe_strike"]
         ltp, delta, theta = mkt["pe_ltp"], mkt["pe_delta"], mkt["pe_theta"]
-        action_badge = "BUY PE NOW"
-        badge_bg = "linear-gradient(90deg, #ff1744, #ff5252)"
-        ai_summary = f"PCR ({mkt['pcr']}) Bearish आहे. {index_name} {chosen_strike} PE ({strike_mode}) सेटअप सक्रिय."
+        action_badge = "BUY PE (MANUAL)"
+        ai_summary = f"Manual PE मोड सक्रिय. {index_name} {chosen_strike} PE ({strike_mode}) | सध्याचा PCR: {mkt['pcr']}."
     else:
-        chosen_type = "PE" if mkt["spot"] < mkt["pe_strike"] else "CE"
-        chosen_strike = mkt["pe_strike"] if chosen_type == "PE" else mkt["ce_strike"]
-        ltp = mkt["pe_ltp"] if chosen_type == "PE" else mkt["ce_ltp"]
-        delta = mkt["pe_delta"] if chosen_type == "PE" else mkt["ce_delta"]
-        theta = mkt["pe_theta"] if chosen_type == "PE" else mkt["ce_theta"]
-        action_badge = "WAIT / NO TRADE"
-        badge_bg = "linear-gradient(90deg, #ff6d00, #ffab00)"
-        ai_summary = f"PCR ({mkt['pcr']}) न्यूट्रल/साइडवेज आहे. स्पष्ट ब्रेकआऊटची वाट पहा."
+        if mkt["pcr"] >= 1.05:
+            chosen_type = "CE"
+            chosen_strike = mkt["ce_strike"]
+            ltp, delta, theta = mkt["ce_ltp"], mkt["ce_delta"], mkt["ce_theta"]
+            action_badge = "BUY CE NOW"
+            ai_summary = f"PCR ({mkt['pcr']}) Bullish आहे. {index_name} {chosen_strike} CE ({strike_mode}) सेटअप सक्रिय."
+        elif mkt["pcr"] <= 0.85:
+            chosen_type = "PE"
+            chosen_strike = mkt["pe_strike"]
+            ltp, delta, theta = mkt["pe_ltp"], mkt["pe_delta"], mkt["pe_theta"]
+            action_badge = "BUY PE NOW"
+            ai_summary = f"PCR ({mkt['pcr']}) Bearish आहे. {index_name} {chosen_strike} PE ({strike_mode}) सेटअप सक्रिय."
+        else:
+            chosen_type = "PE" if mkt["spot"] < mkt["pe_strike"] else "CE"
+            chosen_strike = mkt["pe_strike"] if chosen_type == "PE" else mkt["ce_strike"]
+            ltp = mkt["pe_ltp"] if chosen_type == "PE" else mkt["ce_ltp"]
+            delta = mkt["pe_delta"] if chosen_type == "PE" else mkt["ce_delta"]
+            theta = mkt["pe_theta"] if chosen_type == "PE" else mkt["ce_theta"]
+            action_badge = "WAIT / NO TRADE"
+            ai_summary = f"PCR ({mkt['pcr']}) न्यूट्रल/साइडवेज आहे. स्पष्ट ब्रेकआऊटची वाट पहा."
 
     entry_price = round(ltp)
     sl_price = round(entry_price * 0.91)
     t1_price = round(entry_price * 1.08)
     t2_price = round(entry_price * 1.16)
 
-    if GEMINI_API_KEY:
+    if GEMINI_API_KEY and signal_mode == "AUTO (AI)":
         prompt = f"""
-        You are NEHA TRADER PRO v3.0, an institutional Indian Index Options analyst.
+        You are NEHA TRADER PRO v4.0, an institutional Indian Index Options analyst.
         Automatically decide BUY CE, BUY PE, or WAIT / NO TRADE from this market snapshot.
         Return ONLY valid JSON:
         - Index: {index_name} | Spot: {mkt['spot']} | PCR: {mkt['pcr']} | Strike Mode: {strike_mode}
@@ -247,28 +257,28 @@ def generate_auto_trade(dhan_token, dhan_client_id, index_name, strike_mode, str
         except Exception:
             pass
 
-    # Feature 2: Delta Safety Guard (< 0.45 blocks weak OTM/decay traps)
     if delta_guard and abs(float(delta)) < 0.45 and "BUY" in action_badge.upper():
         action_badge = "WAIT (LOW DELTA < 0.45)"
-        ai_summary = f"⚠️ Delta Guard Alert: सध्याचा Delta ({delta}) 0.45 पेक्षा कमी आहे, त्यामुळे प्रीमियम हळू वाढेल. सुरक्षित एन्ट्रीसाठी 1-Step ITM निवडा किंवा थांबा."
+        ai_summary = f"⚠️ Delta Guard Alert: सध्याचा Delta ({delta}) 0.45 पेक्षा कमी आहे. सुरक्षित एन्ट्रीसाठी 1-Step ITM निवडा किंवा थांबा."
 
     if "WAIT" in action_badge.upper() or "NO" in action_badge.upper():
-        badge_bg = "linear-gradient(90deg, #ff6d00, #ffab00)"
+        badge_bg = "linear-gradient(90deg, #ea580c, #f59e0b)"
+        btn_text_color = "#ffffff"
     elif chosen_type == "PE":
-        badge_bg = "linear-gradient(90deg, #ff1744, #ff5252)"
+        badge_bg = "linear-gradient(90deg, #e11d48, #fb7185)"
+        btn_text_color = "#ffffff"
     else:
-        badge_bg = "linear-gradient(90deg, #00c853, #64dd17)"
+        badge_bg = "linear-gradient(90deg, #059669, #34d399)"
+        btn_text_color = "#022c22"
 
-    # Feature 3: Exact Rupee Risk & Reward Calculation
     max_risk_rs = abs(entry_price - sl_price) * total_qty
     t1_profit_rs = abs(t1_price - entry_price) * total_qty
     t2_profit_rs = abs(t2_price - entry_price) * total_qty
     capital_req = entry_price * total_qty
 
-    # Feature 4: 1-Click Copy Trade Signal Text
     copy_text = (
-        f"👑 NEHA TRADER PRO SIGNAL\\n"
-        f"📌 {index_name} {chosen_strike} {chosen_type} ({strike_mode})\\n"
+        f"👑 NEHA TRADER PRO v4.0\\n"
+        f"📌 {index_name} {chosen_strike} {chosen_type} ({strike_mode} | {signal_mode})\\n"
         f"⚡ Action: {action_badge}\\n"
         f"🔵 Entry: ₹{entry_price}\\n"
         f"🔴 SL: ₹{sl_price} (Risk: -₹{max_risk_rs})\\n"
@@ -280,7 +290,7 @@ def generate_auto_trade(dhan_token, dhan_client_id, index_name, strike_mode, str
     bell_script = ""
     bell_banner = ""
     if sound_alert and is_buy_signal:
-        bell_banner = '<div style="background:#14532d; color:#86efac; font-size:11px; font-weight:700; padding:6px; border-radius:8px; text-align:center; margin-bottom:10px;">🔔 LIVE TRADE ALERT BELL TRIGGERED!</div>'
+        bell_banner = '<div style="background:rgba(16,185,129,0.15); border:1px solid #10b981; color:#6ee7b7; font-size:11px; font-weight:800; padding:7px; border-radius:10px; text-align:center; margin-bottom:10px; letter-spacing:0.5px;">🔔 LIVE TRADE ALERT BELL TRIGGERED!</div>'
         bell_script = """
         <script>
         (function() {
@@ -314,77 +324,74 @@ def generate_auto_trade(dhan_token, dhan_client_id, index_name, strike_mode, str
         </script>
         """
 
-    opt_color = "#00e676" if chosen_type == "CE" else "#ff5252"
-    btn_text_color = "#ffffff" if "PE" in action_badge and "WAIT" not in action_badge else "#052e16"
+    opt_color = "#34d399" if chosen_type == "CE" else "#fb7185"
     debug_html = f'<div style="font-size:11px; color:#fbbf24; margin-top:4px;">⚠️ {mkt["debug"]}</div>' if mkt["debug"] else ""
     auto_badge = "🔄 AUTO-SCAN ON (60s)" if auto_refresh else "⏸️ MANUAL MODE"
 
     html_dashboard = f"""
     {bell_script}
     {refresh_script}
-    <div style="font-family: 'Segoe UI', Roboto, sans-serif; max-width: 440px; margin: 0 auto; color: #f8fafc;">
+    <div style="font-family: 'Segoe UI', Roboto, sans-serif; max-width: 440px; margin: 10px auto 0 auto; color: #f8fafc;">
       {bell_banner}
       
       <!-- LIVE TICKER STRIP -->
-      <div style="background: #0d131f; border: 1px solid #1e293b; border-radius: 14px; padding: 14px 16px; margin-bottom: 14px;">
+      <div style="background: linear-gradient(145deg, #0f172a, #0b1120); border: 1px solid #1e293b; border-radius: 16px; padding: 14px 16px; margin-bottom: 12px; box-shadow: 0 8px 20px rgba(0,0,0,0.4);">
         <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px;">
-          <span style="background: #0284c7; color: #fff; font-weight: 800; font-size: 12px; padding: 4px 10px; border-radius: 6px;">
-            LIVE {index_name}
+          <span style="background: linear-gradient(90deg, #0284c7, #38bdf8); color: #fff; font-weight: 800; font-size: 11px; padding: 4px 10px; border-radius: 20px; letter-spacing:0.5px;">
+            ● LIVE {index_name}
           </span>
-          <span style="font-size: 24px; font-weight: 800; color: #38bdf8;">{mkt['spot']}</span>
-          <span style="font-size: 14px; color: #cbd5e1;">PCR: <b style="color: #fff;">{mkt['pcr']}</b></span>
+          <span style="font-size: 24px; font-weight: 900; color: #38bdf8;">{mkt['spot']}</span>
+          <span style="font-size: 13px; color: #cbd5e1; background:#1e293b; padding:3px 9px; border-radius:8px;">PCR: <b style="color: #fff;">{mkt['pcr']}</b></span>
         </div>
-        <div style="font-size: 13px; color: #94a3b8; margin-bottom: 6px;">
-          Delta: <b style="color: #f8fafc;">{delta}</b> &nbsp;&nbsp; Theta: <b style="color: #f87171;">{theta}</b>
+        <div style="display:flex; justify-content:space-between; font-size: 12px; color: #94a3b8; margin-bottom: 6px;">
+          <span>CE {mkt['ce_strike']}: <b style="color:#34d399;">₹{mkt['ce_ltp']}</b></span>
+          <span>PE {mkt['pe_strike']}: <b style="color:#fb7185;">₹{mkt['pe_ltp']}</b></span>
         </div>
-        <div style="font-size: 12px; color: #38bdf8; font-weight: 600;">
-          ⏰ {now_str} • Exp: {mkt['expiry']} ({mkt['mode']})
+        <div style="font-size: 12px; color: #94a3b8; margin-bottom: 6px;">
+          Delta: <b style="color: #f8fafc;">{delta}</b> &nbsp;•&nbsp; Theta: <b style="color: #f87171;">{theta}</b>
         </div>
-        <div style="font-size: 11px; color: #10b981; margin-top: 4px; font-weight: 700;">
-          {auto_badge}
+        <div style="display:flex; justify-content:space-between; align-items:center; font-size: 11px; color: #38bdf8; font-weight: 600;">
+          <span>⏰ {now_str} • {mkt['mode']}</span>
+          <span style="color: #10b981; font-weight: 800;">{auto_badge}</span>
         </div>
         {debug_html}
       </div>
 
-      <!-- AUTO SELECTED STRIKE CARD -->
-      <div style="background: #111827; border: 1px solid #1f2937; border-radius: 16px; padding: 18px; margin-bottom: 14px;">
+      <!-- AUTO / MANUAL SELECTED STRIKE CARD -->
+      <div style="background: linear-gradient(145deg, #111827, #0f172a); border: 1px solid #334155; border-radius: 18px; padding: 18px; margin-bottom: 12px; box-shadow: 0 8px 24px rgba(0,0,0,0.45);">
         <div style="display:flex; justify-content:space-between; align-items:center;">
-          <span style="font-size: 11px; letter-spacing: 1.2px; color: #9ca3af; font-weight: 700;">AI AUTO-SELECTED ({strike_mode})</span>
-          <span style="font-size: 11px; color: #fbbf24; font-weight: 700;">Cap: ₹{capital_req:,}</span>
+          <span style="font-size: 11px; letter-spacing: 1px; color: #94a3b8; font-weight: 800;">{signal_mode} • {strike_mode}</span>
+          <span style="font-size: 11px; color: #fbbf24; background:rgba(245,158,11,0.12); padding:3px 8px; border-radius:6px; font-weight: 700;">Cap: ₹{capital_req:,}</span>
         </div>
-        <div style="font-size: 26px; font-weight: 900; color: #ffffff; margin: 6px 0;">
+        <div style="font-size: 28px; font-weight: 900; color: #ffffff; margin: 8px 0 4px 0;">
           {index_name} {chosen_strike} <span style="color: {opt_color};">{chosen_type}</span>
         </div>
         <div style="font-size: 13px; color: #9ca3af; margin-bottom: 14px;">
-          • Qty: <b style="color: #e5e7eb;">{total_qty}</b> ({lots} Lot) &nbsp;|&nbsp; Max Risk: <b style="color:#f87171;">-₹{max_risk_rs:,}</b>
+          Qty: <b style="color: #e5e7eb;">{total_qty}</b> ({lots} Lot) &nbsp;|&nbsp; Max Risk: <b style="color:#f87171;">-₹{max_risk_rs:,}</b>
         </div>
-        <div style="background: {badge_bg}; color: {btn_text_color}; font-weight: 900; text-align: center; padding: 11px; border-radius: 10px; font-size: 16px;">
+        <div style="background: {badge_bg}; color: {btn_text_color}; font-weight: 900; text-align: center; padding: 12px; border-radius: 12px; font-size: 16px; letter-spacing:0.5px;">
           {action_badge}
         </div>
       </div>
 
-      <!-- ENTRY CARD -->
-      <div style="background: linear-gradient(180deg, #0c2d57 0%, #091d36 100%); border-top: 3px solid #38bdf8; border-radius: 14px; padding: 14px; text-align: center; margin-bottom: 10px;">
-        <div style="font-size: 11px; font-weight: 800; letter-spacing: 1.5px; color: #7dd3fc;">ENTRY</div>
-        <div style="font-size: 30px; font-weight: 900; color: #ffffff; margin-top: 2px;">₹ {entry_price}</div>
-      </div>
-
-      <!-- STOP LOSS CARD -->
-      <div style="background: linear-gradient(180deg, #451015 0%, #290a0d 100%); border-top: 3px solid #ef4444; border-radius: 14px; padding: 14px; text-align: center; margin-bottom: 10px;">
-        <div style="font-size: 11px; font-weight: 800; letter-spacing: 1.5px; color: #fca5a5;">STOP LOSS &nbsp;(Risk: -₹{max_risk_rs:,})</div>
-        <div style="font-size: 30px; font-weight: 900; color: #ffffff; margin-top: 2px;">₹ {sl_price}</div>
-      </div>
-
-      <!-- TARGET 1 CARD -->
-      <div style="background: linear-gradient(180deg, #063b22 0%, #042415 100%); border-top: 3px solid #10b981; border-radius: 14px; padding: 14px; text-align: center; margin-bottom: 10px;">
-        <div style="font-size: 11px; font-weight: 800; letter-spacing: 1.5px; color: #6ee7b7;">TARGET 1 &nbsp;(Profit: +₹{t1_profit_rs:,})</div>
-        <div style="font-size: 30px; font-weight: 900; color: #ffffff; margin-top: 2px;">₹ {t1_price}</div>
-      </div>
-
-      <!-- TARGET 2 CARD -->
-      <div style="background: linear-gradient(180deg, #063b22 0%, #042415 100%); border-top: 3px solid #10b981; border-radius: 14px; padding: 14px; text-align: center; margin-bottom: 12px;">
-        <div style="font-size: 11px; font-weight: 800; letter-spacing: 1.5px; color: #6ee7b7;">TARGET 2 &nbsp;(Profit: +₹{t2_profit_rs:,})</div>
-        <div style="font-size: 30px; font-weight: 900; color: #ffffff; margin-top: 2px;">₹ {t2_price}</div>
+      <!-- COMPACT 2x2 LEVELS GRID -->
+      <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px;">
+        <div style="background: linear-gradient(180deg, #0c2d57 0%, #091d36 100%); border-top: 3px solid #38bdf8; border-radius: 14px; padding: 14px; text-align: center;">
+          <div style="font-size: 10px; font-weight: 800; letter-spacing: 1.5px; color: #7dd3fc;">ENTRY</div>
+          <div style="font-size: 28px; font-weight: 900; color: #ffffff; margin-top: 2px;">₹{entry_price}</div>
+        </div>
+        <div style="background: linear-gradient(180deg, #451015 0%, #290a0d 100%); border-top: 3px solid #ef4444; border-radius: 14px; padding: 14px; text-align: center;">
+          <div style="font-size: 10px; font-weight: 800; letter-spacing: 1.5px; color: #fca5a5;">SL (-₹{max_risk_rs:,})</div>
+          <div style="font-size: 28px; font-weight: 900; color: #ffffff; margin-top: 2px;">₹{sl_price}</div>
+        </div>
+        <div style="background: linear-gradient(180deg, #063b22 0%, #042415 100%); border-top: 3px solid #10b981; border-radius: 14px; padding: 14px; text-align: center;">
+          <div style="font-size: 10px; font-weight: 800; letter-spacing: 1.5px; color: #6ee7b7;">T1 (+₹{t1_profit_rs:,})</div>
+          <div style="font-size: 28px; font-weight: 900; color: #ffffff; margin-top: 2px;">₹{t1_price}</div>
+        </div>
+        <div style="background: linear-gradient(180deg, #063b22 0%, #042415 100%); border-top: 3px solid #10b981; border-radius: 14px; padding: 14px; text-align: center;">
+          <div style="font-size: 10px; font-weight: 800; letter-spacing: 1.5px; color: #6ee7b7;">T2 (+₹{t2_profit_rs:,})</div>
+          <div style="font-size: 28px; font-weight: 900; color: #ffffff; margin-top: 2px;">₹{t2_price}</div>
+        </div>
       </div>
 
       <!-- 1-CLICK COPY SIGNAL BUTTON -->
@@ -394,9 +401,9 @@ def generate_auto_trade(dhan_token, dhan_client_id, index_name, strike_mode, str
       </button>
 
       <!-- ANALYSIS -->
-      <div style="background: #111827; border: 1px solid #1f2937; border-radius: 14px; padding: 14px 16px;">
-        <div style="font-size: 12px; font-weight: 800; color: #c084fc; margin-bottom: 6px;">
-          🧠 NEHA TRADER PRO v3.0 ANALYSIS
+      <div style="background: #0f172a; border: 1px solid #1e293b; border-radius: 14px; padding: 14px 16px;">
+        <div style="font-size: 12px; font-weight: 800; color: #c084fc; margin-bottom: 5px;">
+          🧠 NEHA TRADER PRO v4.0 ANALYSIS
         </div>
         <div style="font-size: 13px; color: #e2e8f0; line-height: 1.5;">
           {ai_summary}
@@ -410,47 +417,69 @@ def generate_auto_trade(dhan_token, dhan_client_id, index_name, strike_mode, str
 
 custom_css = """
 body, .gradio-container {
-    background-color: #070b14 !important;
+    background: radial-gradient(circle at top, #0f172a 0%, #020617 100%) !important;
     color: #f8fafc !important;
-    max-width: 480px !important;
+    max-width: 460px !important;
     margin: 0 auto !important;
+    padding: 10px !important;
+}
+.gradio-container .panel, .gradio-container .block, .gradio-container .form {
+    background: #0f172a !important;
+    border: 1px solid #1e293b !important;
+    border-radius: 14px !important;
+    color: #f8fafc !important;
+}
+.gradio-container label span {
+    color: #94a3b8 !important;
+    font-weight: 700 !important;
+    font-size: 12px !important;
+}
+.gradio-container input, .gradio-container select, .gradio-container textarea {
+    background: #1e293b !important;
+    border: 1px solid #334155 !important;
+    color: #f8fafc !important;
+    border-radius: 10px !important;
 }
 .pro-header {
     background: linear-gradient(135deg, #111827 0%, #1e293b 100%);
     border: 1.5px solid #f59e0b;
-    border-radius: 16px;
+    border-radius: 18px;
     padding: 18px 14px;
     text-align: center;
-    margin-bottom: 10px;
+    margin-bottom: 12px;
+    box-shadow: 0 6px 24px rgba(245, 158, 11, 0.15);
 }
 .pro-header h1 {
     color: #fbbf24 !important;
     font-size: 24px !important;
     font-weight: 900 !important;
-    margin: 0 0 6px 0 !important;
+    margin: 0 0 4px 0 !important;
 }
 .pro-header p {
-    color: #cbd5e1 !important;
-    font-size: 12px !important;
+    color: #94a3b8 !important;
+    font-size: 11px !important;
     margin: 0 !important;
+    letter-spacing: 0.4px;
 }
 .scan-btn {
-    background: linear-gradient(90deg, #ea580c, #f97316) !important;
-    color: #ffffff !important;
+    background: linear-gradient(90deg, #ea580c, #f97316, #fbbf24) !important;
+    color: #020617 !important;
     font-weight: 900 !important;
     font-size: 15px !important;
-    border-radius: 12px !important;
+    border-radius: 14px !important;
     border: none !important;
     padding: 14px !important;
+    box-shadow: 0 6px 20px rgba(249, 115, 22, 0.35) !important;
+    margin-top: 6px !important;
 }
 """
 
-with gr.Blocks(css=custom_css, title="NEHA TRADER PRO v3.0") as app:
+with gr.Blocks(css=custom_css, title="NEHA TRADER PRO v4.0") as app:
     gr.HTML(
         """
         <div class="pro-header">
-            <h1>👑 NEHA TRADER PRO v3.0</h1>
-            <p>Auto CE/PE • ATM/ITM Selector • Delta Guard • ₹ Risk-Reward</p>
+            <h1>👑 NEHA TRADER PRO v4.0</h1>
+            <p>Smart Dark UI • AUTO & MANUAL CE/PE • ATM/ITM • Delta Guard</p>
         </div>
         """
     )
@@ -458,13 +487,20 @@ with gr.Blocks(css=custom_css, title="NEHA TRADER PRO v3.0") as app:
     with gr.Group():
         with gr.Row():
             dhan_token = gr.Textbox(
-                label="🔐 Dhan Daily Access Token",
+                label="🔐 Dhan Daily Token",
                 type="password",
                 placeholder="Paste Dhan Token"
             )
             dhan_client_id = gr.Textbox(
                 value="1106974573",
-                label="🆔 Dhan Client ID"
+                label="🆔 Client ID"
+            )
+
+        with gr.Row():
+            signal_mode = gr.Radio(
+                ["AUTO (AI)", "MANUAL CE", "MANUAL PE"],
+                value="AUTO (AI)",
+                label="⚡ Signal Mode (Auto kiwa Manual CE/PE)"
             )
 
         with gr.Row():
@@ -476,13 +512,13 @@ with gr.Blocks(css=custom_css, title="NEHA TRADER PRO v3.0") as app:
             strike_mode = gr.Dropdown(
                 ["ATM", "1-Step ITM"],
                 value="ATM",
-                label="⚡ Strike Mode"
+                label="🎯 Strike Mode"
             )
 
         with gr.Row():
             strike_price = gr.Number(
                 value=0,
-                label="🎯 Custom Strike (0 = Auto)"
+                label="🔢 Custom Strike (0=Auto)"
             )
             lots = gr.Number(
                 value=1,
@@ -492,16 +528,16 @@ with gr.Blocks(css=custom_css, title="NEHA TRADER PRO v3.0") as app:
             )
 
         with gr.Row():
-            delta_guard = gr.Checkbox(value=True, label="🛡️ Delta Guard (>0.45)")
-            auto_refresh = gr.Checkbox(value=True, label="🔄 Auto-Scan (60s)")
-            sound_alert = gr.Checkbox(value=True, label="🔔 Sound Bell")
+            delta_guard = gr.Checkbox(value=True, label="🛡️ Delta Guard")
+            auto_refresh = gr.Checkbox(value=True, label="🔄 Auto (60s)")
+            sound_alert = gr.Checkbox(value=True, label="🔔 Bell")
 
-    scan_btn = gr.Button("🚀 AUTO SCAN LIVE MARKET (v3.0)", elem_classes="scan-btn")
+    scan_btn = gr.Button("🚀 SCAN LIVE MARKET (v4.0)", elem_classes="scan-btn")
     output_ui = gr.HTML()
 
     scan_btn.click(
         fn=generate_auto_trade,
-        inputs=[dhan_token, dhan_client_id, index_name, strike_mode, strike_price, lots, delta_guard, auto_refresh, sound_alert],
+        inputs=[dhan_token, dhan_client_id, index_name, signal_mode, strike_mode, strike_price, lots, delta_guard, auto_refresh, sound_alert],
         outputs=output_ui
     )
 
