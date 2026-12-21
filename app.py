@@ -222,9 +222,9 @@ def generate_auto_trade(dhan_token, dhan_client_id, index_name, signal_mode, str
         You are NEHA TRADER PRO v4.1, an institutional Indian Index Options analyst.
         Automatically decide BUY CE, BUY PE, or WAIT / NO TRADE from this market snapshot.
         Return ONLY valid JSON:
-        - Index: {index_name} | Spot: {mkt['spot']} | PCR: {mkt['pcr']} | Strike Mode: {strike_mode}
-        - CE {mkt['ce_strike']} LTP: ₹{mkt['ce_ltp']} (Delta: {mkt['ce_delta']}, Theta: {mkt['ce_theta']})
-        - PE {mkt['pe_strike']} LTP: ₹{mkt['pe_ltp']} (Delta: {mkt['pe_delta']}, Theta: {mkt['pe_theta']})
+- Index: {index_name} | Spot: {mkt['spot']} | PCR: {mkt['pcr']} | Strike Mode: {strike_mode}
+- CE {mkt['ce_strike']} LTP: ₹{mkt['ce_ltp']} (Delta: {mkt['ce_delta']}, Theta: {mkt['ce_theta']})
+- PE {mkt['pe_strike']} LTP: ₹{mkt['pe_ltp']} (Delta: {mkt['pe_delta']}, Theta: {mkt['pe_theta']})
 
         JSON format:
         {{
@@ -546,8 +546,8 @@ with gr.Blocks(css=custom_css, title="NEHA TRADER PRO v4.1") as app:
                 label="📈 Index"
             )
             strike_mode = gr.Dropdown(
-                ["ATM", "1-Step ITM"],
-                value="ATM",
+                ["1-Step ITM", "ATM"],
+                value="1-Step ITM",
                 label="🎯 Strike Mode"
             )
 
